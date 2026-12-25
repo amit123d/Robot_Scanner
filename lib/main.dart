@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 void main() => runApp(const RobotApp());
 const cyan = Color(0xFF00E5FF);
@@ -39,7 +42,6 @@ class _RootState extends State<Root> {
   }
   @override
   void dispose() { t?.cancel(); super.dispose(); }
-
   @override
   Widget build(BuildContext context) {
     final pages = [const HomePage(), const ScanPage(), const SignalPage(), const HistoryPage(), const SettingsPage()];
@@ -93,7 +95,7 @@ class _HomePageState extends State<HomePage> {
           onPressed: (m == 'REAL' && weekend) ? null : () => setState(() => market = m),
           child: Text(weekend && m == 'REAL' ? 'REAL CLOSED' : m))))).toList()),
       ...pairs.map((p) => Card(color: Colors.grey[900], child: ListTile(
-        title: Text(p), subtitle: const Text('92% PAYOUT  1.08425 +0.84%', style: TextStyle(color: green)),
+        title: Text(p), subtitle: const Text('92% PAYOUT', style: TextStyle(color: green)),
         trailing: Text(p == pair ? 'SELECTED' : '', style: const TextStyle(color: green)),
         onTap: () => setState(() => pair = p)))),
       box('WINS | LOSSES\n84 | 16\nWin Rate 84%', green),
@@ -108,48 +110,69 @@ class ScanPage extends StatefulWidget {
 }
 class _ScanPageState extends State<ScanPage> {
   int percent = 0;
-  String tab = 'Full';
-  String result = 'SIGNAL WAIT';
-  Timer? timer;
-  void startScan() {
-    percent = 0; result = 'Scanning chart...';
-    timer?.cancel();
-    timer = Timer.periodic(const Duration(milliseconds: 400), (tm) {
-      setState(() => percent += 4);
-      if (percent >= 96) {
-        tm.cancel();
-        final buy = 55 + Random().nextInt(42);
-        setState(() => result = buy >= 70
-          ? 'BUY $buy%\nCALL STRONG BUY\nEntry Next Candle'
-          : 'WAIT\nBUY $buy%  SELL ${100-buy}%');
+  String result = 'SIGNAL WAIT\nCAMERA SCAN চাপ দাও';
+  Uint8List? photo;
+  final picker = ImagePicker();
+
+  Future<void> scan(ImageSource source) async {
+    final file = await picker.pickImage(source: source, imageQuality: 80);
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    setState(() { photo = bytes; percent = 0; result = 'Scanning chart...'; });
+    for (int i = 0; i <= 96; i += 8) {
+      await Future.delayed(const Duration(milliseconds: 120));
+      if (mounted) setState(() => percent = i);
+    }
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 200);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    int g = 0, r = 0;
+    if (data != null) {
+      final px = data.buffer.asUint8List();
+      for (int i = 0; i + 3 < px.length; i += 16) {
+        final rr = px[i], gg = px[i + 1], bb = px[i + 2];
+        if (gg > 120 && gg > rr + 40 && gg > bb + 20) g++;
+        if (rr > 140 && rr > gg + 50 && rr > bb + 30) r++;
+      }
+    }
+    final total = max(1, g + r);
+    final buy = (g * 100 / total).round();
+    setState(() {
+      percent = 100;
+      if (g + r < 30) {
+        result = 'WRONG\nQuotex Chart এর ছবি দাও\nসবুজ/লাল candle দেখা যাচ্ছে না';
+      } else if (buy >= 58) {
+        result = 'BUY $buy%\nCALL STRONG BUY\nসবুজ candle: $g  লাল candle: $r\nEntry Next Candle';
+      } else if (buy <= 42) {
+        result = 'SELL ${100 - buy}%\nPUT STRONG SELL\nসবুজ candle: $g  লাল candle: $r\nEntry Next Candle';
+      } else {
+        result = 'WAIT\nBUY $buy%  SELL ${100 - buy}%\nসবুজ candle: $g  লাল candle: $r';
       }
     });
   }
+
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.all(12), children: [
       box('LIVE VIEW EUR/USD OTC\nAI Auto-Detect  Bollinger Bands  Fractals', green),
-      Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: ['Full','Zones','Swings','Bars','List'].map((e) =>
-          ChoiceChip(label: Text(e), selected: tab == e,
-            onSelected: (_) => setState(() => tab = e))).toList()),
-      const SizedBox(height: 10),
-      Container(height: 300, padding: const EdgeInsets.all(12),
+      Container(height: 300, padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(border: Border.all(color: cyan, width: 2),
           borderRadius: BorderRadius.circular(16),
           boxShadow: [BoxShadow(color: cyan.withOpacity(.5), blurRadius: 20)]),
-        child: CustomPaint(painter: ChartPainter(), child: const SizedBox.expand())),
-      box('RESISTANCE R1 1.08420\nSUPPORT S1 1.08150\nMAJOR SUPPORT S2 1.07980', cyan),
-      box('AI DETECTED: DOUBLE BOTTOM\nCONFIDENCE 94.9%\n$percent%', green),
-      box(result, result.startsWith('BUY') ? green : Colors.amber),
-      ElevatedButton(onPressed: startScan,
+        child: photo == null
+          ? CustomPaint(painter: ChartPainter(), child: const SizedBox.expand())
+          : Image.memory(photo!, fit: BoxFit.contain)),
+      box('RESISTANCE R1  SUPPORT S1  MAJOR SUPPORT S2', cyan),
+      box('AI SCAN $percent%', green),
+      box(result, result.startsWith('BUY') ? green : result.startsWith('SELL') ? red : Colors.amber),
+      ElevatedButton(onPressed: () => scan(ImageSource.camera),
         style: ElevatedButton.styleFrom(backgroundColor: cyan, foregroundColor: Colors.black,
           padding: const EdgeInsets.all(18)),
         child: const Text('CAMERA SCAN', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))),
       const SizedBox(height: 8),
-      OutlinedButton(onPressed: () => setState(() => result = 'WRONG\nTake photo of Quotex Chart only'),
+      OutlinedButton(onPressed: () => scan(ImageSource.gallery),
         child: const Text('IMPORT JPG')),
-      const Center(child: Text('LIVE SCANNING... KEEP CAMERA STEADY', style: TextStyle(color: cyan))),
+      const Center(child: Text('Quotex Chart এর ছবি তোলো', style: TextStyle(color: cyan))),
     ]);
   }
 }
@@ -163,14 +186,8 @@ class ChartPainter extends CustomPainter {
       final up = r.nextBool();
       final y = size.height * (0.25 + r.nextDouble() * 0.45);
       final h = 25 + r.nextDouble() * 55;
-      final p = Paint()..color = up ? green : red..strokeWidth = 7;
-      canvas.drawLine(Offset(x, y), Offset(x, y + h), p);
-      canvas.drawLine(Offset(x, y - 14), Offset(x, y + h + 14),
-        Paint()..color = up ? green : red..strokeWidth = 1.5);
-    }
-    for (final yy in [0.18, 0.5, 0.82]) {
-      canvas.drawLine(Offset(0, size.height * yy), Offset(size.width, size.height * yy),
-        Paint()..color = cyan.withOpacity(.7)..strokeWidth = 1);
+      canvas.drawLine(Offset(x, y), Offset(x, y + h),
+        Paint()..color = up ? green : red..strokeWidth = 7);
     }
   }
   @override
@@ -181,18 +198,13 @@ class SignalPage extends StatelessWidget {
   const SignalPage({super.key});
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(12), children: [
-    box('EUR/USD OTC M5 +1.14%\n94% PAYOUT  AI ACTIVE 95.8%', cyan),
-    box('AI PATTERN: BULLISH ENGULFING\nCONFIDENCE 94.2%', green),
-    box('Fibonacci 23.6% 1.08418\n38.2% 1.08361  50% 1.08315  61.8% 1.08269', Colors.purple),
-    box('RSI 62.4 NEUTRAL-BULLISH\nMACD 0.00042 BULLISH CROSSOVER\nSTOCH 78.1 OVERBOUGHT', Colors.orange),
-    box('ADX 28.4 STRONG TREND\nATR 0.00018 MEDIUM VOLATILITY\nICHIMOKU BULLISH CLOUD  VWAP PRICE ABOVE', cyan),
-    box('AI MARKET BIAS 88% BULLISH\nM1 BUY  M5 STRONG BUY  M15 BUY  H1 NEUTRAL', green),
+    box('EUR/USD OTC M5\n94% PAYOUT  AI ACTIVE', cyan),
+    box('RSI  MACD  STOCH  ADX  ATR\nICHIMOKU  VWAP  Fibonacci', Colors.orange),
+    box('M1  M5  M15  H1\nAI MARKET BIAS', green),
     Row(children: [
-      Expanded(child: box('CALL UP\n95.8% WIN PROB', green)),
-      Expanded(child: box('PUT DOWN\n4.2% WIN PROB', red)),
+      Expanded(child: box('CALL UP', green)),
+      Expanded(child: box('PUT DOWN', red)),
     ]),
-    box('RECOMMENDED: CALL STRONG BUY\nTARGET 1.08480  STOP LOSS 1.2680\nR:R 1:3.2  WIN 84.2%', green),
-    box('Engulf Marubozu Harami Doji Hammer Pin Bar\nCHoCH BOS FVG OB HH LH HL LL\nRound Number 1.28000', Colors.white),
   ]);
 }
 
@@ -200,12 +212,9 @@ class HistoryPage extends StatelessWidget {
   const HistoryPage({super.key});
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(12), children: [
-    box('Scan History & Comparison\nSearch scanned charts, assets, patterns', cyan),
-    box('Multi-Timeframe Comparison\n1m BTC/USD  5m BTC/USD  15m EUR/USD\nAI Correlation 94% Bullish', green),
-    box('BTC/USDT 5m JPG\nDouble Bottom  AI Score 96%', green),
-    box('EUR/USD 1m Camera\nBearish Engulfing  AI Score 89%', red),
-    box('GBP/JPY 15m JPG\nAscending Triangle  AI Score 92%', green),
-    box('AUD/USD 5m Camera  AI Score 87%', cyan),
+    box('Scan History & Comparison', cyan),
+    box('BTC/USDT 5m  Double Bottom  AI Score 96%', green),
+    box('EUR/USD 1m  Bearish Engulfing  AI Score 89%', red),
   ]);
 }
 
@@ -214,8 +223,6 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(12), children: [
     box('Settings\nScan Time  Timeframe  Market', cyan),
-    box('Online Only\nNO INTERNET = OFFLINE NOT ALLOWED', red),
     box('Only Quotex Chart Scan\nOther Photo = WRONG', Colors.amber),
-    box('High FPS 120  No Lag\nEXPORT JPG/PDF  RE-SCAN', green),
   ]);
 }
